@@ -442,6 +442,44 @@ export class Manager {
       return this.summary(s);
     });
   }
+  async archiveThread(threadId) {
+    if (!threadId) return false;
+    try {
+      await this.client.start();
+      await this.client.request('thread/archive', { threadId });
+      return true;
+    } catch { return false; }
+  }
+  async delete(args) {
+    return this.locked(args.conversation_id, async () => {
+      const s = this.get(args.conversation_id);
+      if (active.has(s.status)) throw new Error('Cannot delete an active conversation. Cancel it first.');
+      const archived = args.archive === false ? false : await this.archiveThread(s.threadId);
+      for (const req of s.pendingRequests || []) this.requests.delete(req.request_id);
+      this.sessions.delete(s.id);
+      if (this.openConversation === s.id) this.openConversation = null;
+      await this.save();
+      return { deleted: true, conversation_id: s.id, thread_id: s.threadId, archived, remaining: this.sessions.size };
+    });
+  }
+  async prune(args = {}) {
+    const allowed = new Set(args.statuses?.length ? args.statuses : ['completed']);
+    const targets = [...this.sessions.values()].filter(s => {
+      if (active.has(s.status) || !allowed.has(s.status) || this.locks.has(s.id)) return false;
+      try { allowedDirectory(s.cwd, this.config.roots); return true; } catch { return false; }
+    });
+    const deletedIds = [];
+    let archivedCount = 0;
+    for (const s of targets) {
+      if (args.archive !== false && await this.archiveThread(s.threadId)) archivedCount++;
+      for (const req of s.pendingRequests || []) this.requests.delete(req.request_id);
+      this.sessions.delete(s.id);
+      if (this.openConversation === s.id) this.openConversation = null;
+      deletedIds.push(s.id);
+    }
+    if (deletedIds.length) await this.save();
+    return { deleted_ids: deletedIds, deleted_count: deletedIds.length, archived_count: archivedCount, remaining: this.sessions.size };
+  }
   async respond(args) {
     const s = this.get(args.conversation_id);
     const pending = this.requests.get(args.request_id);

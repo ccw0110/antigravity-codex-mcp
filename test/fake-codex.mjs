@@ -38,6 +38,7 @@ for await(const line of createInterface({input:process.stdin})){
   const t=threads.get(p.threadId);
   if(!t){send({id:m.id,error:{code:-32000,message:'Thread not found'}});continue;}
   if(['thread/read','thread/resume'].includes(m.method)){if(m.method==='thread/resume'&&p.sandbox){t.sandbox=p.sandbox;await persist();}reply(m.id,{thread:t});continue;}
+  if(m.method==='thread/archive'){t.archived=true;await persist();reply(m.id,{});continue;}
   if(m.method==='turn/interrupt'){clearTimeout(t.timer);if(t.turns.at(-1))t.turns.at(-1).status='interrupted';await persist();reply(m.id,{});notify('turn/completed',{threadId:t.id,turn:{id:t.turnId,status:'interrupted'}});continue;}
   if(m.method==='turn/steer'){reply(m.id,{turnId:t.turnId});continue;}
   if(m.method==='turn/start'){

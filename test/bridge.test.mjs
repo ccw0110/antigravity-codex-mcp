@@ -311,3 +311,23 @@ test('research is read-only and reasoning effort follows the live model catalog 
   await until(()=>b.call('codex_read',{conversation_id:s.conversation_id}),x=>x.status==='completed');
   assert.equal(await fs.readFile(path.join(b.cwd,'fixture.txt'),'utf8'),'created by fixture');
 });
+
+test('delete and prune remove inactive sessions, archive native threads, and protect active runs',async t=>{
+  const b=await setup(t);
+  const done1=await b.call('codex_start',{cwd:b.cwd,prompt:'first',request_id:'del-1'});
+  await until(()=>b.call('codex_read',{conversation_id:done1.conversation_id}),x=>x.status==='completed');
+  const delRes=await b.call('codex_delete',{conversation_id:done1.conversation_id});
+  assert.equal(delRes.deleted,true);assert.equal(delRes.archived,true);assert.equal(delRes.remaining,0);
+  const {thread:archivedThread}=await b.manager.client.request('thread/read',{threadId:done1.thread_id});
+  assert.equal(archivedThread.archived,true);
+
+  const done2=await b.call('codex_start',{cwd:b.cwd,prompt:'second',request_id:'del-2'});
+  await until(()=>b.call('codex_read',{conversation_id:done2.conversation_id}),x=>x.status==='completed');
+  const activeRun=await b.call('codex_start',{cwd:b.cwd,prompt:'WAIT',request_id:'del-3'});
+  await assert.rejects(b.call('codex_delete',{conversation_id:activeRun.conversation_id}),/active/);
+  const pruned=await b.call('codex_prune',{statuses:['completed']});
+  assert.deepEqual(pruned.deleted_ids,[done2.conversation_id]);assert.equal(pruned.archived_count,1);assert.equal(pruned.remaining,1);
+  assert.equal((await b.call('codex_list')).conversations[0].conversation_id,activeRun.conversation_id);
+  await b.call('codex_cancel',{conversation_id:activeRun.conversation_id});
+  await until(()=>b.call('codex_read',{conversation_id:activeRun.conversation_id}),x=>x.status==='cancelled');
+});

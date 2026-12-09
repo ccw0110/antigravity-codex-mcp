@@ -67,6 +67,14 @@ export const TOOLS = [
   tool('codex_recover', 'Reconnect a lost Codex process and inspect the exact native thread to reconcile execution. Does not replay a prompt or start a model turn. Active/ambiguous native turns remain unknown; inspect before new work.', { conversation_id: id }, ['conversation_id']),
   tool('codex_resume', 'Import/resume an existing Codex thread by its exact thread_id and open the panel. Never attach to a conversation being controlled by another client.', { thread_id: str('Existing Codex thread id') }, ['thread_id']),
   tool('codex_cancel', 'Request interruption of the current Codex turn. File edits already made are retained. Query state until cancelled/completed.', { conversation_id: id }, ['conversation_id']),
+  tool('codex_delete', 'Remove an inactive conversation from the bridge list and optionally archive its native Codex thread.', {
+    conversation_id: id,
+    archive: { type: 'boolean', default: true, description: 'Whether to also archive the underlying native Codex thread (default true)' },
+  }, ['conversation_id']),
+  tool('codex_prune', 'Remove inactive bridge conversations matching given statuses (defaults to completed) and optionally archive their native Codex threads.', {
+    statuses: { type: 'array', maxItems: 6, items: { type: 'string', enum: ['completed', 'cancelled', 'failed', 'disconnected', 'idle'] } },
+    archive: { type: 'boolean', default: true, description: 'Whether to also archive underlying native Codex threads (default true)' },
+  }),
   tool('codex_respond', 'Answer a pending Codex approval or user-input request. Only accept actions within user authorization. Read pending_requests first; approvals are never auto-accepted.', {
     conversation_id: id, request_id: str('Exact pending request_id'), decision: { type: 'string', enum: ['accept', 'decline', 'cancel'] },
     answers: { type: 'object', description: 'For user-input requests: {questionId: {answers: ["answer"]}}', additionalProperties: { type: 'object', properties: { answers: { type: 'array', items: { type: 'string' } } }, required: ['answers'], additionalProperties: false } },
@@ -132,6 +140,8 @@ export async function dispatch(manager, name, args = {}) {
     }
     case 'codex_resume': return manager.resume(args);
     case 'codex_cancel': return manager.cancel(args);
+    case 'codex_delete': return manager.delete(args);
+    case 'codex_prune': return manager.prune(args);
     case 'codex_respond': return manager.respond(args);
     case 'codex_models': await manager.client.start(); return manager.client.request('model/list', {});
     case 'codex_diagnose': {
