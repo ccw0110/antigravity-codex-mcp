@@ -1,6 +1,7 @@
 import path from 'node:path';
 import os from 'node:os';
 import fs from 'node:fs';
+import { execFileSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 
 export function options(argv = process.argv.slice(2), env = process.env) {
@@ -43,14 +44,46 @@ export function allowedDirectory(cwd, roots) {
   return resolved;
 }
 
+function findWindowsDesktopCodex(env = process.env) {
+  try {
+    const out = execFileSync(
+      'powershell.exe',
+      ['-NoProfile', '-Command', '(Get-AppxPackage OpenAI.Codex | Sort-Object Version -Descending | Select-Object -First 1).InstallLocation'],
+      { encoding: 'utf8', timeout: 4000, windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] },
+    ).trim();
+    if (out) {
+      const desktopBin = path.join(out, 'app', 'resources', 'codex.exe');
+      if (fs.existsSync(desktopBin)) return desktopBin;
+    }
+  } catch { /* Fall back to other discovery paths. */ }
+  const localAppData = env.LOCALAPPDATA;
+  if (localAppData) {
+    const binRoot = path.join(localAppData, 'OpenAI', 'Codex', 'bin');
+    try {
+      const entries = fs.readdirSync(binRoot, { withFileTypes: true })
+        .filter(d => d.isDirectory())
+        .map(d => path.join(binRoot, d.name, 'codex.exe'))
+        .filter(p => fs.existsSync(p))
+        .sort((a, b) => fs.statSync(b).mtimeMs - fs.statSync(a).mtimeMs);
+      if (entries.length) return entries[0];
+    } catch { /* No unpacked desktop binaries. */ }
+  }
+  return null;
+}
+
 // Spawn actual programs without shell interpolation. npm's Windows .cmd shim is
 // replaced with node + its known JS entrypoint, not passed through cmd.exe.
 export function resolveCommand(command, args = [], env = process.env) {
   if (/\.cmd$/i.test(command) || (process.platform === 'win32' && !path.extname(command))) {
+    const bareName = path.basename(command).toLowerCase();
+    if (process.platform === 'win32' && path.dirname(command) === '.' && ['codex', 'codex-desktop'].includes(bareName)) {
+      const desktop = findWindowsDesktopCodex(env);
+      if (desktop) return { command: desktop, args };
+    }
     const dirs = path.dirname(command) !== '.' ? [path.dirname(command)] : (env.PATH || '').split(path.delimiter);
     for (const dir of dirs) {
       const entry = path.join(dir, 'node_modules', '@openai', 'codex', 'bin', 'codex.js');
-      if (['codex', 'codex.cmd'].includes(path.basename(command).toLowerCase()) && fs.existsSync(entry)) {
+      if (['codex', 'codex.cmd'].includes(bareName) && fs.existsSync(entry)) {
         try {
           const require = createRequire(entry);
           const platform = process.arch === 'arm64' ? 'arm64' : 'x64';
