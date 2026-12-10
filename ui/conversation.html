@@ -1492,6 +1492,10 @@ html[data-theme="light"] .composer-box:focus-within {
   let modelsCatalog = [];
   let selectedModel = '';
   let selectedEffort = '';
+  let userPickedModel = false;
+  let userPickedEffort = false;
+  let lastUsedModel = '';
+  let lastUsedEffort = '';
   let composerEffortDirty = false;
   let confirmDeleteId = null;
   let confirmDeleteTimer = null;
@@ -1598,26 +1602,33 @@ html[data-theme="light"] .composer-box:focus-within {
     const descEl = $('model-desc');
     modelSel.replaceChildren();
 
-    const defaultModel = modelsCatalog.find(m => m.isDefault);
-    const autoOpt = el('option', '', defaultModel ? `跟随默认 (${defaultModel.displayName || defaultModel.model})` : '跟随本地默认');
+    const autoOpt = el('option', '', '跟随本地 config.toml 默认');
     autoOpt.value = '';
     modelSel.appendChild(autoOpt);
 
     for (const m of modelsCatalog) {
-      const label = (m.displayName || m.model) + (m.isDefault ? ' · 默认' : '');
+      const id = m.model || m.id;
+      const tags = [];
+      if (lastUsedModel && id === lastUsedModel) tags.push('上次');
+      if (m.isDefault) tags.push('云端默认');
+      const label = (m.displayName || id) + (tags.length ? ` · ${tags.join(' / ')}` : '');
       const opt = el('option', '', label);
-      opt.value = m.model || m.id;
+      opt.value = id;
       modelSel.appendChild(opt);
     }
 
-    if (selectedModel && modelsCatalog.some(m => (m.model || m.id) === selectedModel)) {
-      modelSel.value = selectedModel;
+    const targetModel = userPickedModel ? selectedModel : (selectedModel || lastUsedModel);
+    if (targetModel && modelsCatalog.some(m => (m.model || m.id) === targetModel)) {
+      modelSel.value = targetModel;
+      selectedModel = targetModel;
     } else {
       modelSel.value = '';
     }
 
     const activeModel = findModel(modelSel.value);
-    populateEffortSelect(effortSel, activeModel, selectedEffort, true);
+    const targetEffort = userPickedEffort ? selectedEffort : (selectedEffort || lastUsedEffort);
+    populateEffortSelect(effortSel, activeModel, targetEffort, true);
+    if (effortSel.value) selectedEffort = effortSel.value;
     if (activeModel?.description) {
       descEl.textContent = `${activeModel.displayName || activeModel.model}：${activeModel.description}`;
       descEl.classList.remove('hidden');
@@ -2072,6 +2083,18 @@ html[data-theme="light"] .composer-box:focus-within {
   async function list() {
     const result = await call('codex_list');
     const convs = result.conversations || [];
+    const latest = convs[0];
+    if (latest) {
+      const prevModel = lastUsedModel;
+      const prevEffort = lastUsedEffort;
+      if (latest.model) lastUsedModel = latest.model;
+      if (latest.reasoning_effort) lastUsedEffort = latest.reasoning_effort;
+      if (!userPickedModel && !selectedModel && lastUsedModel) selectedModel = lastUsedModel;
+      if (!userPickedEffort && !selectedEffort && lastUsedEffort) selectedEffort = lastUsedEffort;
+      if (modelsCatalog.length && (prevModel !== lastUsedModel || prevEffort !== lastUsedEffort) && creating) {
+        syncNewFormModels();
+      }
+    }
     completedCount = convs.filter(s => s.status === 'completed').length;
     syncPruneButton();
 
@@ -2449,6 +2472,7 @@ html[data-theme="light"] .composer-box:focus-within {
   };
 
   $('model').onchange = () => {
+    userPickedModel = true;
     selectedModel = $('model').value;
     const info = findModel(selectedModel);
     populateEffortSelect($('effort'), info, selectedEffort, true);
@@ -2464,6 +2488,7 @@ html[data-theme="light"] .composer-box:focus-within {
   };
 
   $('effort').onchange = () => {
+    userPickedEffort = true;
     selectedEffort = $('effort').value;
     persistState();
   };
