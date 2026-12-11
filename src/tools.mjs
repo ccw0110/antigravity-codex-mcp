@@ -80,6 +80,10 @@ export const TOOLS = [
     answers: { type: 'object', description: 'For user-input requests: {questionId: {answers: ["answer"]}}', additionalProperties: { type: 'object', properties: { answers: { type: 'array', items: { type: 'string' } } }, required: ['answers'], additionalProperties: false } },
   }, ['conversation_id', 'request_id']),
   tool('codex_models', 'List available models from the configured Codex account.', {}, [], true),
+  tool('codex_usage', 'Read live Codex account rate limits (5h/weekly quota windows, reset times, credits) and optional conversation token/context usage.', {
+    conversation_id: id,
+    refresh: { type: 'boolean', default: false, description: 'Force a fresh account/rateLimits/read request instead of returning a recent cached snapshot' },
+  }, [], true),
   tool('codex_diagnose', 'Check the bridge and app-server handshake without starting a model turn. Never returns auth tokens.', {}, [], true),
 ];
 TOOLS[0]._meta = { ui: { resourceUri: UI_URI, visibility: ['model', 'app'] },
@@ -144,6 +148,7 @@ export async function dispatch(manager, name, args = {}) {
     case 'codex_prune': return manager.prune(args);
     case 'codex_respond': return manager.respond(args);
     case 'codex_models': await manager.client.start(); return manager.client.request('model/list', {});
+    case 'codex_usage': return manager.usage(args);
     case 'codex_diagnose': {
       const handshake = await manager.client.start();
       return { ok: true, codex: handshake, roots: manager.config.roots, conversations: manager.sessions.size };

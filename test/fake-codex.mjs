@@ -25,6 +25,7 @@ for await(const line of createInterface({input:process.stdin})){
   if(m.method==='initialized'){initialized=true;continue;}
   if(!initialized){send({id:m.id,error:{code:-32000,message:'Not initialized'}});continue;}
   if(m.method==='model/list'){reply(m.id,{data:[{id:'fixture-model',model:'fixture-model',displayName:'Fixture',supportedReasoningEfforts:[{reasoningEffort:'high'},{reasoningEffort:'future-level'}]}]});continue;}
+  if(m.method==='account/rateLimits/read'){reply(m.id,{ordinaryUsageAllowed:true,rateLimits:{limitId:'codex',limitName:'Codex',planType:'pro',primary:{usedPercent:18,windowDurationMins:300,resetsAt:1800000000},secondary:{usedPercent:35,windowDurationMins:10080,resetsAt:1800500000},credits:{hasCredits:false,unlimited:false,balance:null}},rateLimitsByLimitId:{codex:{limitId:'codex',limitName:'Codex',planType:'pro',primary:{usedPercent:18,windowDurationMins:300,resetsAt:1800000000},secondary:{usedPercent:35,windowDurationMins:10080,resetsAt:1800500000}}}});continue;}
   if(m.method==='thread/start'){const t={id:'thread-'+(++n),cwd:p.cwd,sandbox:p.sandbox,turns:[]};threads.set(t.id,t);await persist();reply(m.id,{thread:t,model:'fixture-model'});continue;}
   if(m.method==='thread/list'){
     const sources=p.sourceKinds?.length?p.sourceKinds:['cli','vscode','appServer'];
@@ -51,6 +52,8 @@ for await(const line of createInterface({input:process.stdin})){
       if(text.includes('CREATE')&&accepted&&t.sandbox!=='read-only')await fs.writeFile(path.join(t.cwd,'fixture.txt'),'created by fixture');
       notify('item/agentMessage/delta',{threadId:t.id,turnId,itemId:id,delta:answer.slice(0,8)});
       notify('item/agentMessage/delta',{threadId:t.id,turnId,itemId:id,delta:answer.slice(8)});
+      notify('thread/tokenUsage/updated',{threadId:t.id,turnId,tokenUsage:{modelContextWindow:258400,last:{inputTokens:12000,cachedInputTokens:8000,outputTokens:600,reasoningOutputTokens:200,totalTokens:12600},total:{inputTokens:24000,cachedInputTokens:16000,outputTokens:1200,reasoningOutputTokens:400,totalTokens:25200}}});
+      notify('account/rateLimits/updated',{rateLimits:{limitId:'codex',primary:{usedPercent:22,windowDurationMins:300,resetsAt:1800000000}}});
       const item={id,type:'agentMessage',text:answer};turn.items.push(item);turn.status=text==='FAIL'?'failed':'completed';await persist();
       notify('item/completed',{threadId:t.id,turnId,item});notify('turn/completed',{threadId:t.id,turn:{id:turnId,status:text==='FAIL'?'failed':'completed',...(text==='FAIL'?{error:{message:'Fixture failure'}}:{})}});
     };

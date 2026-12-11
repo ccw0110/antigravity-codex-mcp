@@ -331,3 +331,20 @@ test('delete and prune remove inactive sessions, archive native threads, and pro
   await b.call('codex_cancel',{conversation_id:activeRun.conversation_id});
   await until(()=>b.call('codex_read',{conversation_id:activeRun.conversation_id}),x=>x.status==='cancelled');
 });
+
+test('usage exposes account rate limits, merges rolling updates, and tracks per-thread context tokens',async t=>{
+  const b=await setup(t);
+  const initial=await b.call('codex_usage',{refresh:true});
+  assert.equal(initial.rate_limits.planType,'pro');
+  assert.equal(initial.rate_limits.primary.usedPercent,18);
+  assert.equal(initial.rate_limits.secondary.usedPercent,35);
+  const s=await b.call('codex_start',{cwd:b.cwd,prompt:'quota check',request_id:'usage-1'});
+  const done=await until(()=>b.call('codex_read',{conversation_id:s.conversation_id}),x=>x.status==='completed');
+  assert.equal(done.token_usage.modelContextWindow,258400);
+  assert.equal(done.token_usage.last.totalTokens,12600);
+  const updated=await b.call('codex_usage',{conversation_id:s.conversation_id});
+  assert.equal(updated.rate_limits.primary.usedPercent,22);
+  assert.equal(updated.rate_limits.secondary.usedPercent,35);
+  assert.equal(updated.rate_limits.planType,'pro');
+  assert.equal(updated.token_usage.total.totalTokens,25200);
+});

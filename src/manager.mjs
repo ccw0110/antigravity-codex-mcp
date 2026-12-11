@@ -34,6 +34,9 @@ export class Manager {
     this.locks = new Map();
     this.openSequence = 0;
     this.openConversation = null;
+    this.rateLimits = null;
+    this.rateLimitsUpdatedAt = null;
+    this.rateLimitsFetchedAt = 0;
     this.flushChain = Promise.resolve();
     client.on('notification', msg => this.notification(msg));
     client.on('request', msg => this.serverRequest(msg));
@@ -87,7 +90,7 @@ export class Manager {
   summary(s) {
     return { conversation_id: s.id, thread_id: s.threadId, title: s.title, cwd: s.cwd, status: s.status,
       turn_id: s.turnId, model: s.model, reasoning_effort: s.reasoningEffort || null, created_at: s.createdAt, updated_at: s.updatedAt, cursor: s.cursor,
-      pending_requests: s.pendingRequests, error: s.error || null, coordination: coordinationState(s) };
+      pending_requests: s.pendingRequests, error: s.error || null, token_usage: s.tokenUsage || null, coordination: coordinationState(s) };
   }
   async locked(id, fn) {
     if (this.locks.has(id)) throw new Error('Another operation is in progress for this conversation; query its state before retrying');
@@ -480,6 +483,49 @@ export class Manager {
     if (deletedIds.length) await this.save();
     return { deleted_ids: deletedIds, deleted_count: deletedIds.length, archived_count: archivedCount, remaining: this.sessions.size };
   }
+  mergeBucket(prev, next) {
+    if (!next || typeof next !== 'object') return prev || null;
+    const merged = { ...(prev || {}) };
+    for (const [k, v] of Object.entries(next)) {
+      if (v !== null && v !== undefined) merged[k] = v;
+    }
+    return merged;
+  }
+  mergeRateLimits(update) {
+    if (!update || typeof update !== 'object') return;
+    this.rateLimits ??= { rateLimits: null, rateLimitsByLimitId: null, ordinaryUsageAllowed: null };
+    const limitId = update.limitId;
+    if (limitId && this.rateLimits.rateLimitsByLimitId) {
+      this.rateLimits.rateLimitsByLimitId = {
+        ...this.rateLimits.rateLimitsByLimitId,
+        [limitId]: this.mergeBucket(this.rateLimits.rateLimitsByLimitId[limitId], update),
+      };
+    }
+    if (!limitId || !this.rateLimits.rateLimits?.limitId || this.rateLimits.rateLimits.limitId === limitId) {
+      this.rateLimits.rateLimits = this.mergeBucket(this.rateLimits.rateLimits, update);
+    }
+    this.rateLimitsUpdatedAt = new Date().toISOString();
+  }
+  async usage(args = {}) {
+    const stale = !this.rateLimits || (Date.now() - this.rateLimitsFetchedAt) > 20000;
+    if (args.refresh || stale) {
+      await this.client.start();
+      const fresh = await this.client.request('account/rateLimits/read', {});
+      if (fresh && typeof fresh === 'object') {
+        this.rateLimits = fresh;
+        this.rateLimitsFetchedAt = Date.now();
+        this.rateLimitsUpdatedAt = new Date().toISOString();
+      }
+    }
+    const session = args.conversation_id ? this.get(args.conversation_id) : null;
+    return {
+      rate_limits: this.rateLimits?.rateLimits || null,
+      rate_limits_by_id: this.rateLimits?.rateLimitsByLimitId || null,
+      ordinary_usage_allowed: this.rateLimits?.ordinaryUsageAllowed ?? null,
+      updated_at: this.rateLimitsUpdatedAt,
+      token_usage: session?.tokenUsage || null,
+    };
+  }
   async respond(args) {
     const s = this.get(args.conversation_id);
     const pending = this.requests.get(args.request_id);
@@ -520,8 +566,16 @@ export class Manager {
   notification(msg) {
     if (this.closing) return;
     const p = msg.params || {};
+    if (msg.method === 'account/rateLimits/updated' && p.rateLimits) {
+      this.mergeRateLimits(p.rateLimits);
+      return;
+    }
     const s = [...this.sessions.values()].find(s => s.threadId === (p.threadId || p.conversationId));
     if (!s) return;
+    if (msg.method === 'thread/tokenUsage/updated' && p.tokenUsage) {
+      s.tokenUsage = p.tokenUsage;
+      return;
+    }
     const item = p.item;
     if (msg.method === 'turn/started') {
       s.turnId = p.turn?.id || s.turnId;
