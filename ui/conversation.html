@@ -1595,7 +1595,6 @@ html[data-theme="light"] .composer-box:focus-within {
                   <option value="auto_review">帮我批准（默认）</option>
                   <option value="ask">请求批准</option>
                   <option value="full_access">完全访问权限</option>
-                  <option value="read_only">只读分析</option>
                 </select>
               </div>
             </div>
@@ -1643,8 +1642,7 @@ html[data-theme="light"] .composer-box:focus-within {
             <select class="meta-select hidden" id="composer-perm" aria-label="下一轮执行权限" title="下一轮执行权限">
               <option value="auto_review">帮我批准</option>
               <option value="ask">请求批准</option>
-              <option value="full_access">完全访问</option>
-              <option value="read_only">只读</option>
+              <option value="full_access">完全访问权限</option>
             </select>
             <span class="mode-hint" id="mode">下一轮对话</span>
             <div class="quota-inline hidden" id="quota-dock">
@@ -1793,16 +1791,14 @@ html[data-theme="light"] .composer-box:focus-within {
     auto_review: '帮我批准：仅对检测到的风险操作请求批准（对齐 Codex 桌面端默认）',
     ask: '请求批准：编辑外部文件和使用互联网时始终询问',
     full_access: '完全访问权限：可不受限制地访问互联网和你电脑上的任何文件',
-    read_only: '只读分析：仅阅读和分析代码，不修改任何文件',
   };
 
   function syncNewFormPerm() {
     const sel = $('sandbox');
-    const target = userPickedPerm ? selectedPerm : (lastUsedPerm || selectedPerm || 'auto_review');
-    if (PERM_DESC[target]) {
-      sel.value = target;
-      selectedPerm = target;
-    }
+    const candidate = userPickedPerm ? selectedPerm : (lastUsedPerm || selectedPerm || 'auto_review');
+    const target = PERM_DESC[candidate] ? candidate : 'auto_review';
+    sel.value = target;
+    selectedPerm = target;
     const desc = $('perm-desc');
     desc.textContent = PERM_DESC[sel.value] || '';
     desc.classList.toggle('warn', sel.value === 'full_access');
@@ -1810,8 +1806,9 @@ html[data-theme="light"] .composer-box:focus-within {
 
   function syncComposerPerm(data) {
     const sel = $('composer-perm');
-    const mode = data.approval_mode || (data.sandbox === 'read-only' ? 'read_only' : 'auto_review');
-    if (!composerPermDirty && PERM_DESC[mode]) sel.value = mode;
+    const raw = data.approval_mode || 'auto_review';
+    const mode = PERM_DESC[raw] ? raw : 'ask';
+    if (!composerPermDirty) sel.value = mode;
     sel.classList.remove('hidden');
     sel.classList.toggle('warn', sel.value === 'full_access');
     sel.disabled = busy || active(data.status);
