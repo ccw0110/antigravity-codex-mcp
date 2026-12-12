@@ -655,6 +655,15 @@ svg.ico {
   line-height: 1.4;
 }
 
+.field-hint.warn {
+  color: var(--warn);
+}
+
+.meta-select.warn {
+  color: var(--warn);
+  border-color: var(--warn-border);
+}
+
 .field label {
   display: block;
   font-size: 11.5px;
@@ -1583,12 +1592,15 @@ html[data-theme="light"] .composer-box:focus-within {
               <div class="field">
                 <label for="sandbox">执行权限</label>
                 <select id="sandbox">
-                  <option value="workspace-write">允许修改文件</option>
-                  <option value="read-only">只读分析</option>
+                  <option value="auto_review">帮我批准（默认）</option>
+                  <option value="ask">请求批准</option>
+                  <option value="full_access">完全访问权限</option>
+                  <option value="read_only">只读分析</option>
                 </select>
               </div>
             </div>
             <div class="field-hint hidden" id="model-desc"></div>
+            <div class="field-hint" id="perm-desc">仅对检测到的风险操作请求批准</div>
             <div class="field">
               <label for="task">任务说明</label>
               <textarea id="task" placeholder="描述目标、修改范围和验收标准…" required></textarea>
@@ -1628,6 +1640,12 @@ html[data-theme="light"] .composer-box:focus-within {
               <svg class="ico" viewBox="0 0 24 24"><path d="M16 3h5v5"/><path d="M4 20L21 3"/><path d="M21 16v5h-5"/><path d="M15 15l6 6"/><path d="M4 4l5 5"/></svg>
             </button>
             <select class="meta-select hidden" id="composer-effort" aria-label="下一轮推理强度" title="下一轮推理强度"></select>
+            <select class="meta-select hidden" id="composer-perm" aria-label="下一轮执行权限" title="下一轮执行权限">
+              <option value="auto_review">帮我批准</option>
+              <option value="ask">请求批准</option>
+              <option value="full_access">完全访问</option>
+              <option value="read_only">只读</option>
+            </select>
             <span class="mode-hint" id="mode">下一轮对话</span>
             <div class="quota-inline hidden" id="quota-dock">
               <div class="quota-popover hidden" id="quota-popover" role="dialog" aria-label="Codex 实时额度明细">
@@ -1701,11 +1719,15 @@ html[data-theme="light"] .composer-box:focus-within {
   let modelsCatalog = [];
   let selectedModel = '';
   let selectedEffort = '';
+  let selectedPerm = 'auto_review';
   let userPickedModel = false;
   let userPickedEffort = false;
+  let userPickedPerm = false;
   let lastUsedModel = '';
   let lastUsedEffort = '';
+  let lastUsedPerm = '';
   let composerEffortDirty = false;
+  let composerPermDirty = false;
   let confirmDeleteId = null;
   let confirmDeleteTimer = null;
   let confirmPrune = false;
@@ -1722,6 +1744,7 @@ html[data-theme="light"] .composer-box:focus-within {
   if (typeof retained?.sidebarOpen === 'boolean') sidebarOpen = retained.sidebarOpen;
   if (typeof retained?.selectedModel === 'string') selectedModel = retained.selectedModel;
   if (typeof retained?.selectedEffort === 'string') selectedEffort = retained.selectedEffort;
+  if (typeof retained?.selectedPerm === 'string') selectedPerm = retained.selectedPerm;
 
   const STATUS_TEXT = {
     running: '运行中',
@@ -1763,7 +1786,38 @@ html[data-theme="light"] .composer-box:focus-within {
   };
 
   function persistState() {
-    vscode?.setState?.({ conversation_id: current, sidebarOpen, selectedModel, selectedEffort });
+    vscode?.setState?.({ conversation_id: current, sidebarOpen, selectedModel, selectedEffort, selectedPerm });
+  }
+
+  const PERM_DESC = {
+    auto_review: '帮我批准：仅对检测到的风险操作请求批准（对齐 Codex 桌面端默认）',
+    ask: '请求批准：编辑外部文件和使用互联网时始终询问',
+    full_access: '完全访问权限：可不受限制地访问互联网和你电脑上的任何文件',
+    read_only: '只读分析：仅阅读和分析代码，不修改任何文件',
+  };
+
+  function syncNewFormPerm() {
+    const sel = $('sandbox');
+    const target = userPickedPerm ? selectedPerm : (lastUsedPerm || selectedPerm || 'auto_review');
+    if (PERM_DESC[target]) {
+      sel.value = target;
+      selectedPerm = target;
+    }
+    const desc = $('perm-desc');
+    desc.textContent = PERM_DESC[sel.value] || '';
+    desc.classList.toggle('warn', sel.value === 'full_access');
+  }
+
+  function syncComposerPerm(data) {
+    const sel = $('composer-perm');
+    const mode = data.approval_mode || (data.sandbox === 'read-only' ? 'read_only' : 'auto_review');
+    if (!composerPermDirty && PERM_DESC[mode]) sel.value = mode;
+    sel.classList.remove('hidden');
+    sel.classList.toggle('warn', sel.value === 'full_access');
+    sel.disabled = busy || active(data.status);
+    sel.title = active(data.status)
+      ? '任务运行中，需等本轮结束后切换执行权限'
+      : (PERM_DESC[sel.value] || '下一轮执行权限');
   }
 
   const EFFORT_LABELS = {
@@ -2454,6 +2508,7 @@ html[data-theme="light"] .composer-box:focus-within {
     renderedMsgSig = '';
     renderedActSig = '';
     composerEffortDirty = false;
+    composerPermDirty = false;
     persistState();
   }
 
@@ -2493,6 +2548,9 @@ html[data-theme="light"] .composer-box:focus-within {
     if (/Unknown tool:\s*codex_(delete|prune)/.test(msg)) {
       return new Error('删除接口尚未加载：请在 Antigravity 中刷新 codex MCP 服务（或重启一次 Antigravity）后再试。');
     }
+    if (/Unknown argument:\s*arguments\.approval_mode/.test(msg)) {
+      return new Error('新版权限模式尚未加载：等当前任务结束后刷新/重启一次 codex MCP 服务即可启用。');
+    }
     return error;
   }
 
@@ -2503,12 +2561,18 @@ html[data-theme="light"] .composer-box:focus-within {
     if (latest) {
       const prevModel = lastUsedModel;
       const prevEffort = lastUsedEffort;
+      const prevPerm = lastUsedPerm;
       if (latest.model) lastUsedModel = latest.model;
       if (latest.reasoning_effort) lastUsedEffort = latest.reasoning_effort;
+      if (latest.approval_mode) lastUsedPerm = latest.approval_mode;
       if (!userPickedModel && !selectedModel && lastUsedModel) selectedModel = lastUsedModel;
       if (!userPickedEffort && !selectedEffort && lastUsedEffort) selectedEffort = lastUsedEffort;
+      if (!userPickedPerm && lastUsedPerm) selectedPerm = lastUsedPerm;
       if (modelsCatalog.length && (prevModel !== lastUsedModel || prevEffort !== lastUsedEffort) && creating) {
         syncNewFormModels();
+      }
+      if (prevPerm !== lastUsedPerm && creating) {
+        syncNewFormPerm();
       }
     }
     completedCount = convs.filter(s => s.status === 'completed').length;
@@ -2676,6 +2740,7 @@ html[data-theme="light"] .composer-box:focus-within {
       $('model-pill').classList.add('hidden');
     }
     syncComposerEffort(data);
+    syncComposerPerm(data);
 
     $('mode').textContent = data.status === 'running'
       ? '运行中 · 发送即补充指令'
@@ -2843,6 +2908,7 @@ html[data-theme="light"] .composer-box:focus-within {
     if (prevCwd) $('cwd').value = prevCwd;
     if (modelsCatalog.length) syncNewFormModels();
     else loadModels();
+    syncNewFormPerm();
     $('welcome').classList.remove('hidden');
     $('transcript').classList.add('hidden');
     $('working-row').classList.add('hidden');
@@ -2928,9 +2994,24 @@ html[data-theme="light"] .composer-box:focus-within {
     persistState();
   };
 
+  $('sandbox').onchange = () => {
+    userPickedPerm = true;
+    selectedPerm = $('sandbox').value;
+    syncNewFormPerm();
+    persistState();
+  };
+
   $('composer-effort').onchange = () => {
     composerEffortDirty = true;
     selectedEffort = $('composer-effort').value;
+    persistState();
+  };
+
+  $('composer-perm').onchange = () => {
+    composerPermDirty = true;
+    selectedPerm = $('composer-perm').value;
+    $('composer-perm').classList.toggle('warn', selectedPerm === 'full_access');
+    $('composer-perm').title = PERM_DESC[selectedPerm] || '下一轮执行权限';
     persistState();
   };
 
@@ -2940,15 +3021,23 @@ html[data-theme="light"] .composer-box:focus-within {
 
   $('create').onsubmit = e => {
     e.preventDefault();
+    const perm = $('sandbox').value;
     const args = {
       cwd: $('cwd').value,
       prompt: $('task').value,
-      sandbox: $('sandbox').value,
+      sandbox: perm === 'read_only' ? 'read-only' : 'workspace-write',
+      approval_mode: perm,
       request_id: uuid(),
     };
     if ($('model').value.trim()) args.model = $('model').value.trim();
     if ($('effort').value.trim()) args.reasoning_effort = $('effort').value.trim();
-    action(() => call('codex_start', args));
+    action(async () => {
+      try {
+        return await call('codex_start', args);
+      } catch (err) {
+        throw friendlyError(err);
+      }
+    });
   };
 
   $('composer').onsubmit = e => {
@@ -2967,11 +3056,22 @@ html[data-theme="light"] .composer-box:focus-within {
       if (mode === 'next' && ef && ef !== (snapshot?.reasoning_effort || '')) {
         args.reasoning_effort = ef;
       }
-      const result = await call('codex_send', args);
-      composerEffortDirty = false;
-      $('prompt').value = '';
-      autoResizePrompt();
-      return result;
+      const curPerm = snapshot?.approval_mode || (snapshot?.sandbox === 'read-only' ? 'read_only' : 'auto_review');
+      const nextPerm = $('composer-perm').value;
+      if (mode === 'next' && composerPermDirty && nextPerm && nextPerm !== curPerm) {
+        args.approval_mode = nextPerm;
+        args.sandbox = nextPerm === 'read_only' ? 'read-only' : 'workspace-write';
+      }
+      try {
+        const result = await call('codex_send', args);
+        composerEffortDirty = false;
+        composerPermDirty = false;
+        $('prompt').value = '';
+        autoResizePrompt();
+        return result;
+      } catch (err) {
+        throw friendlyError(err);
+      }
     });
   };
 
@@ -3033,6 +3133,7 @@ html[data-theme="light"] .composer-box:focus-within {
   }, 1200);
 
   applySidebar();
+  syncNewFormPerm();
   (async () => {
     if (vscode) notify('bridge/ready', {});
     if (!vscode) {

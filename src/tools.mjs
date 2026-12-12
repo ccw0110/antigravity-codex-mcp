@@ -4,6 +4,11 @@ const str = (description, extra = {}) => ({ type: 'string', minLength: 1, descri
 const id = str('Bridge conversation_id returned by codex_delegate/start/resume/list');
 const prompt = str('Task or follow-up instructions. Include scope and acceptance criteria.', { maxLength: 100000 });
 const requestId = str('Stable idempotency key. Reuse the SAME key and arguments when retrying.', { maxLength: 200 });
+const approvalModeSchema = {
+  type: 'string',
+  enum: ['auto_review', 'ask', 'full_access', 'read_only'],
+  description: 'Codex approval mode aligned with Codex Desktop: auto_review (帮我批准, default), ask (请求批准), full_access (完全访问权限), read_only (只读分析)',
+};
 function tool(name, description, properties, required = [], readOnly = false) {
   return { name, description, inputSchema: { type: 'object', properties, required, additionalProperties: false },
     annotations: { readOnlyHint: readOnly, destructiveHint: !readOnly, openWorldHint: true } };
@@ -14,11 +19,13 @@ export const TOOLS = [
     cwd: str('Absolute project directory inside an allowed root'), brief: BRIEF_SCHEMA,
     title: str('Short task title', { maxLength: 160 }), model: str('Optional model id; omit to use local settings'),
     reasoning_effort: str('Optional effort advertised for the selected model by codex_models; omit to retain local settings', { maxLength: 40 }),
-    sandbox: { type: 'string', enum: ['read-only', 'workspace-write'], default: 'workspace-write' }, request_id: requestId,
+    sandbox: { type: 'string', enum: ['read-only', 'workspace-write'], default: 'workspace-write' },
+    approval_mode: approvalModeSchema, request_id: requestId,
   }, ['cwd', 'brief', 'request_id']),
   tool('codex_start', 'Low-level prompt entry point; prefer codex_delegate for user tasks. Returns immediately. Monitor with codex_read/wait, review with codex_result, then explain the verified outcome. A completed turn does not establish task acceptance.', {
     cwd: str('Absolute project directory inside an allowed root'), prompt, title: str('Short conversation title', { maxLength: 160 }),
-    model: str('Optional Codex model id; omit to use local settings'), sandbox: { type: 'string', enum: ['read-only', 'workspace-write'], default: 'workspace-write' }, request_id: requestId,
+    model: str('Optional Codex model id; omit to use local settings'), sandbox: { type: 'string', enum: ['read-only', 'workspace-write'], default: 'workspace-write' },
+    approval_mode: approvalModeSchema, request_id: requestId,
     reasoning_effort: str('Optional effort from the live model catalog', { maxLength: 40 }),
   }, ['cwd', 'prompt', 'request_id']),
   tool('codex_send', 'Send a follow-up in the SAME Codex conversation, preserving context. mode=next starts a new turn after completion; mode=steer adds instructions to a running turn. Do not retry unknown mutations with a new request_id.', {
@@ -26,6 +33,7 @@ export const TOOLS = [
     brief: { ...BRIEF_SCHEMA, description: 'Optional complete updated brief when the user changes the goal, boundaries or acceptance criteria. Antigravity writes it; omit for routine corrections.' },
     reasoning_effort: str('Optional advertised effort for the next turn; cannot change effort through steer', { maxLength: 40 }),
     sandbox: { type: 'string', enum: ['read-only', 'workspace-write'], description: 'Optional permission mode for a next turn within user authorization; use an updated implementation brief when promoting read-only research to edits' },
+    approval_mode: approvalModeSchema,
   }, ['conversation_id', 'prompt', 'request_id']),
   tool('codex_list', 'List bridge-managed Codex conversations, their states and configured project roots.', {}, [], true),
   tool('codex_history', 'Automatically discover existing conversations in the local Codex history, including conversations created outside this bridge. No manual thread selection is needed. Search titles with query, read matches with codex_history_read, and follow next_cursor to enumerate every page. archived=true lists archived conversations separately.', {
@@ -121,8 +129,8 @@ export async function dispatch(manager, name, args = {}) {
     case 'codex_open': return manager.open(args);
     case 'codex_delegate': {
       const readOnly = ['research', 'review'].includes(args.brief.kind);
-      if (readOnly && args.sandbox && args.sandbox !== 'read-only') throw new Error('Research/review delegation requires read-only sandbox');
-      return manager.start({ ...args, ...(readOnly ? { sandbox: 'read-only' } : {}), prompt: buildDelegationPrompt(args.brief), title: args.title || args.brief.goal.slice(0, 160) });
+      if (readOnly && ((args.sandbox && args.sandbox !== 'read-only') || (args.approval_mode && args.approval_mode !== 'read_only'))) throw new Error('Research/review delegation requires read-only sandbox');
+      return manager.start({ ...args, ...(readOnly ? { sandbox: 'read-only', approval_mode: 'read_only' } : {}), prompt: buildDelegationPrompt(args.brief), title: args.title || args.brief.goal.slice(0, 160) });
     }
     case 'codex_start': return manager.start(args);
     case 'codex_send': return manager.send(args.brief ? { ...args, prompt: buildDelegationPrompt(args.brief) + '\n\n## Follow-up instruction\n' + args.prompt } : args);

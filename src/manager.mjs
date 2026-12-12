@@ -8,6 +8,18 @@ import { updateBrief, recordReview } from './tasks.mjs';
 
 const active = new Set(['running', 'starting', 'waiting_approval', 'unknown']);
 const approvalMethods = new Set(['item/commandExecution/requestApproval', 'item/fileChange/requestApproval']);
+function resolvePermission(sandbox, approvalMode) {
+  if (sandbox === 'read-only' || approvalMode === 'read_only') {
+    return { approvalMode: 'read_only', sandbox: 'read-only', approvalPolicy: 'on-request', approvalsReviewer: 'user' };
+  }
+  if (approvalMode === 'full_access') {
+    return { approvalMode: 'full_access', sandbox: 'danger-full-access', approvalPolicy: 'never', approvalsReviewer: 'user' };
+  }
+  if (approvalMode === 'ask') {
+    return { approvalMode: 'ask', sandbox: 'workspace-write', approvalPolicy: 'on-request', approvalsReviewer: 'user' };
+  }
+  return { approvalMode: 'auto_review', sandbox: 'workspace-write', approvalPolicy: 'on-request', approvalsReviewer: 'auto_review' };
+}
 function fingerprint(value) {
   const canonical = v => Array.isArray(v) ? v.map(canonical) : v && typeof v === 'object'
     ? Object.fromEntries(Object.keys(v).sort().map(key => [key, canonical(v[key])])) : v;
@@ -89,7 +101,9 @@ export class Manager {
   }
   summary(s) {
     return { conversation_id: s.id, thread_id: s.threadId, title: s.title, cwd: s.cwd, status: s.status,
-      turn_id: s.turnId, model: s.model, reasoning_effort: s.reasoningEffort || null, created_at: s.createdAt, updated_at: s.updatedAt, cursor: s.cursor,
+      turn_id: s.turnId, model: s.model, reasoning_effort: s.reasoningEffort || null,
+      sandbox: s.sandbox || 'workspace-write', approval_mode: s.approvalMode || 'auto_review',
+      created_at: s.createdAt, updated_at: s.updatedAt, cursor: s.cursor,
       pending_requests: s.pendingRequests, error: s.error || null, token_usage: s.tokenUsage || null, coordination: coordinationState(s) };
   }
   async locked(id, fn) {
@@ -213,14 +227,16 @@ export class Manager {
       try {
       this.checkWorkspace(cwd);
       await this.client.start();
+      const perm = resolvePermission(args.sandbox, args.approval_mode);
       const result = await this.client.request('thread/start', {
         cwd, ...(args.model ? { model: args.model } : {}),
-        approvalPolicy: 'on-request', sandbox: args.sandbox || 'workspace-write',
+        approvalPolicy: perm.approvalPolicy, approvalsReviewer: perm.approvalsReviewer, sandbox: perm.sandbox,
       });
       if (!result.thread?.id) throw new Error('Codex did not return a thread id');
       await this.validateEffort(args.model || result.model, args.reasoning_effort);
       const now = new Date().toISOString();
-      const s = { id: randomUUID(), threadId: result.thread.id, cwd, model: args.model || result.model || null, sandbox: args.sandbox || 'workspace-write',
+      const s = { id: randomUUID(), threadId: result.thread.id, cwd, model: args.model || result.model || null,
+        sandbox: perm.sandbox, approvalMode: perm.approvalMode,
         title: args.title || args.prompt.slice(0, 60), status: 'idle', createdAt: now, updatedAt: now,
         turnId: null, cursor: 0, messages: [], events: [], pendingRequests: [], receipts: [], loaded: true,
         brief: null, evidence: [], reasoningEffort: args.reasoning_effort || null };
@@ -274,7 +290,11 @@ export class Manager {
         await this.inspectRecovery(s);
         if (s.status === 'unknown') throw new Error(s.error);
       }
-      const result = await this.client.request('thread/resume', { threadId: s.threadId, cwd: s.cwd, approvalPolicy: 'on-request', sandbox: s.sandbox || 'workspace-write' });
+      const perm = resolvePermission(s.sandbox, s.approvalMode);
+      const result = await this.client.request('thread/resume', {
+        threadId: s.threadId, cwd: s.cwd,
+        approvalPolicy: perm.approvalPolicy, approvalsReviewer: perm.approvalsReviewer, sandbox: perm.sandbox,
+      });
       s.loaded = true;
       this.hydrate(s, result.thread);
     }
@@ -332,7 +352,7 @@ export class Manager {
     return this.idempotent('send', args, () => this.locked(args.conversation_id, async () => {
       const s = this.get(args.conversation_id);
       await this.ensureLoaded(s);
-      if (args.mode === 'steer' && (args.reasoning_effort || args.sandbox)) throw new Error('Change effort or sandbox on the next turn, not through steer');
+      if (args.mode === 'steer' && (args.reasoning_effort || args.sandbox || args.approval_mode)) throw new Error('Change effort, sandbox or approval_mode on the next turn, not through steer');
       await this.validateEffort(s.model, args.reasoning_effort);
       if (args.mode === 'steer') {
         if (s.status !== 'running' || !s.turnId) throw new Error('Steer requires a running turn');
@@ -352,10 +372,19 @@ export class Manager {
         this.checkWorkspace(s.cwd, s.id);
         if ((s.task?.no_progress_rounds || 0) >= 2 && (!args.brief || fingerprint(args.brief) === fingerprint(s.brief))) throw new Error('Two reviews found no progress. Reconsider the approach and provide an updated brief, or explain the blocker instead of repeating the same task.');
         const brief = args.brief || s.brief;
-        if (['research','review'].includes(brief?.kind) && (args.sandbox || s.sandbox) !== 'read-only') throw new Error('Research/review continuation requires read-only sandbox');
-        if (args.sandbox && args.sandbox !== s.sandbox) {
-          await this.client.request('thread/resume', { threadId: s.threadId, cwd: s.cwd, sandbox: args.sandbox, approvalPolicy: 'on-request' });
-          s.sandbox = args.sandbox;
+        const nextMode = args.approval_mode
+          ?? (args.sandbox === 'read-only' ? 'read_only'
+            : args.sandbox === 'workspace-write' && s.approvalMode === 'read_only' ? 'auto_review'
+            : s.approvalMode);
+        const nextPerm = resolvePermission(args.sandbox ?? (args.approval_mode ? undefined : s.sandbox), nextMode);
+        if (['research','review'].includes(brief?.kind) && nextPerm.sandbox !== 'read-only') throw new Error('Research/review continuation requires read-only sandbox');
+        if (nextPerm.sandbox !== s.sandbox || nextPerm.approvalMode !== (s.approvalMode || 'auto_review')) {
+          await this.client.request('thread/resume', {
+            threadId: s.threadId, cwd: s.cwd,
+            sandbox: nextPerm.sandbox, approvalPolicy: nextPerm.approvalPolicy, approvalsReviewer: nextPerm.approvalsReviewer,
+          });
+          s.sandbox = nextPerm.sandbox;
+          s.approvalMode = nextPerm.approvalMode;
         }
         if (args.brief) updateBrief(s, args.brief);
         if (args.reasoning_effort) s.reasoningEffort = args.reasoning_effort;

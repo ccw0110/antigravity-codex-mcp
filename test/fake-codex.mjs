@@ -26,7 +26,7 @@ for await(const line of createInterface({input:process.stdin})){
   if(!initialized){send({id:m.id,error:{code:-32000,message:'Not initialized'}});continue;}
   if(m.method==='model/list'){reply(m.id,{data:[{id:'fixture-model',model:'fixture-model',displayName:'Fixture',supportedReasoningEfforts:[{reasoningEffort:'high'},{reasoningEffort:'future-level'}]}]});continue;}
   if(m.method==='account/rateLimits/read'){reply(m.id,{ordinaryUsageAllowed:true,rateLimits:{limitId:'codex',limitName:'Codex',planType:'pro',primary:{usedPercent:18,windowDurationMins:300,resetsAt:1800000000},secondary:{usedPercent:35,windowDurationMins:10080,resetsAt:1800500000},credits:{hasCredits:false,unlimited:false,balance:null}},rateLimitsByLimitId:{codex:{limitId:'codex',limitName:'Codex',planType:'pro',primary:{usedPercent:18,windowDurationMins:300,resetsAt:1800000000},secondary:{usedPercent:35,windowDurationMins:10080,resetsAt:1800500000}}}});continue;}
-  if(m.method==='thread/start'){const t={id:'thread-'+(++n),cwd:p.cwd,sandbox:p.sandbox,turns:[]};threads.set(t.id,t);await persist();reply(m.id,{thread:t,model:'fixture-model'});continue;}
+  if(m.method==='thread/start'){const t={id:'thread-'+(++n),cwd:p.cwd,sandbox:p.sandbox,approvalPolicy:p.approvalPolicy,approvalsReviewer:p.approvalsReviewer,turns:[]};threads.set(t.id,t);await persist();reply(m.id,{thread:t,model:'fixture-model'});continue;}
   if(m.method==='thread/list'){
     const sources=p.sourceKinds?.length?p.sourceKinds:['cli','vscode','appServer'];
     const data=[...threads.values()].filter(t=>Boolean(t.archived)===Boolean(p.archived)&&sources.includes(t.source)&&
@@ -38,7 +38,7 @@ for await(const line of createInterface({input:process.stdin})){
   }
   const t=threads.get(p.threadId);
   if(!t){send({id:m.id,error:{code:-32000,message:'Thread not found'}});continue;}
-  if(['thread/read','thread/resume'].includes(m.method)){if(m.method==='thread/resume'&&p.sandbox){t.sandbox=p.sandbox;await persist();}reply(m.id,{thread:t});continue;}
+  if(['thread/read','thread/resume'].includes(m.method)){if(m.method==='thread/resume'){if(p.sandbox)t.sandbox=p.sandbox;if(p.approvalPolicy)t.approvalPolicy=p.approvalPolicy;if(p.approvalsReviewer)t.approvalsReviewer=p.approvalsReviewer;await persist();}reply(m.id,{thread:t});continue;}
   if(m.method==='thread/archive'){t.archived=true;await persist();reply(m.id,{});continue;}
   if(m.method==='turn/interrupt'){clearTimeout(t.timer);if(t.turns.at(-1))t.turns.at(-1).status='interrupted';await persist();reply(m.id,{});notify('turn/completed',{threadId:t.id,turn:{id:t.turnId,status:'interrupted'}});continue;}
   if(m.method==='turn/steer'){reply(m.id,{turnId:t.turnId});continue;}

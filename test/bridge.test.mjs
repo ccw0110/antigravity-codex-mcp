@@ -348,3 +348,24 @@ test('usage exposes account rate limits, merges rolling updates, and tracks per-
   assert.equal(updated.rate_limits.planType,'pro');
   assert.equal(updated.token_usage.total.totalTokens,25200);
 });
+
+test('approval modes align with Codex Desktop (auto_review default, ask, full_access, read_only) and switch cleanly',async t=>{
+  const b=await setup(t);
+  const s=await b.call('codex_start',{cwd:b.cwd,prompt:'default auto review',request_id:'perm-1'});
+  assert.equal(s.approval_mode,'auto_review');
+  await until(()=>b.call('codex_read',{conversation_id:s.conversation_id}),x=>x.status==='completed');
+  let {thread}=await b.manager.client.request('thread/read',{threadId:s.thread_id});
+  assert.equal(thread.sandbox,'workspace-write');assert.equal(thread.approvalPolicy,'on-request');assert.equal(thread.approvalsReviewer,'auto_review');
+
+  const s2=await b.call('codex_send',{conversation_id:s.conversation_id,prompt:'switch to full access',approval_mode:'full_access',request_id:'perm-2'});
+  assert.equal(s2.approval_mode,'full_access');assert.equal(s2.sandbox,'danger-full-access');
+  await until(()=>b.call('codex_read',{conversation_id:s.conversation_id}),x=>x.status==='completed');
+  ({thread}=await b.manager.client.request('thread/read',{threadId:s.thread_id}));
+  assert.equal(thread.sandbox,'danger-full-access');assert.equal(thread.approvalPolicy,'never');
+
+  const s3=await b.call('codex_send',{conversation_id:s.conversation_id,prompt:'switch to ask',approval_mode:'ask',request_id:'perm-3'});
+  assert.equal(s3.approval_mode,'ask');
+  await until(()=>b.call('codex_read',{conversation_id:s.conversation_id}),x=>x.status==='completed');
+  ({thread}=await b.manager.client.request('thread/read',{threadId:s.thread_id}));
+  assert.equal(thread.sandbox,'workspace-write');assert.equal(thread.approvalPolicy,'on-request');assert.equal(thread.approvalsReviewer,'user');
+});
